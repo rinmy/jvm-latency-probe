@@ -1,0 +1,21 @@
+[package]
+name = "pulseprobe-core"
+version = "0.1.0"
+edition = "2021"
+description = "Lock-free ring buffer and perf counter bindings for PulseProbe"
+license = "Apache-2.0"
+
+[lib]
+name = "pulseprobe_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Atomic operations and memory ordering utilities
+crossbeam-utils = "0.8"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "ring_buffer"
+harness = false

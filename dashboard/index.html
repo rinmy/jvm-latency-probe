@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>PulseProbe — Latency Dashboard</title>
+<style>
+  :root {
+    --bg: #0a0a0a; --card: #141414; --border: #222;
+    --accent: #00e5a0; --warn: #f59e0b; --danger: #ef4444;
+    --text: #f2f0eb; --muted: #6b6b6b;
+    --mono: 'IBM Plex Mono', monospace;
+    --sans: 'Inter', sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+  header { padding: 16px 24px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+  .logo { font-family: var(--mono); color: var(--accent); font-size: 16px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 2s infinite; }
+  @keyframes pulse { 0%,100% { opacity:1 } 50% { opacity:0.3 } }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border); border-bottom: 1px solid var(--border); }
+  .stat-card { background: var(--card); padding: 20px 24px; }
+  .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 8px; }
+  .stat-value { font-family: var(--mono); font-size: 28px; color: var(--accent); }
+  .stat-value.warn { color: var(--warn); }
+  .stat-value.danger { color: var(--danger); }
+  .stat-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); flex: 1; }
+  .panel { background: var(--card); padding: 20px 24px; }
+  .panel-title { font-family: var(--mono); font-size: 12px; color: var(--muted); letter-spacing: 1.5px; text-transform: uppercase; margin-bottom: 16px; display: flex; justify-content: space-between; }
+  canvas { width: 100%; height: 140px; display: block; }
+  .finding { border-left: 3px solid var(--accent); padding: 12px 16px; margin-bottom: 8px; background: rgba(0,229,160,0.04); }
+  .finding.warn { border-color: var(--warn); background: rgba(245,158,11,0.04); }
+  .finding.danger { border-color: var(--danger); background: rgba(239,68,68,0.04); }
+  .finding-title { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+  .finding-body { font-size: 12px; color: var(--muted); line-height: 1.6; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 3px; font-family: var(--mono); font-size: 10px; margin-left: 8px; }
+  .badge.fs { background: rgba(0,229,160,0.15); color: var(--accent); }
+  .badge.gc { background: rgba(245,158,11,0.15); color: var(--warn); }
+  .badge.lk { background: rgba(239,68,68,0.15); color: var(--danger); }
+  .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); border-top: 1px solid var(--border); }
+  .conn-form { padding: 12px 24px; border-bottom: 1px solid var(--border); display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--muted); }
+  .conn-form input { background: var(--card); border: 1px solid var(--border); color: var(--text); padding: 6px 12px; border-radius: 3px; font-family: var(--mono); font-size: 12px; width: 160px; }
+  .conn-form button { background: var(--accent); color: #000; border: none; padding: 6px 16px; border-radius: 3px; font-weight: 600; font-size: 12px; cursor: pointer; }
+  main { display: flex; flex-direction: column; height: calc(100vh - 57px); }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">PulseProbe</div>
+  <div class="status"><div class="dot" id="statusDot"></div><span id="statusText">Disconnected</span></div>
+</header>
+<main>
+  <div class="conn-form">
+    <span>Collector</span>
+    <input id="hostInput" value="localhost:7070" placeholder="host:port">
+    <button onclick="connect()">Connect</button>
+    <span id="connStatus"></span>
+  </div>
+  <div class="grid">
+    <div class="stat-card"><div class="stat-label">p50 latency</div><div class="stat-value" id="p50">—</div><div class="stat-sub">nanoseconds</div></div>
+    <div class="stat-card"><div class="stat-label">p99 latency</div><div class="stat-value warn" id="p99">—</div><div class="stat-sub">nanoseconds</div></div>
+    <div class="stat-card"><div class="stat-label">p99.9 latency</div><div class="stat-value danger" id="p999">—</div><div class="stat-sub">nanoseconds</div></div>
+    <div class="stat-card"><div class="stat-label">GC pauses (1m)</div><div class="stat-value" id="gcCount">0</div><div class="stat-sub">total pause ms: <span id="gcMs">0</span></div></div>
+  </div>
+  <div class="panels">
+    <div class="panel">
+      <div class="panel-title"><span>//latency percentiles</span><span id="snapCount">0 snapshots</span></div>
+      <canvas id="latencyChart"></canvas>
+    </div>
+    <div class="panel">
+      <div class="panel-title"><span>//gc pause timeline</span></div>
+      <canvas id="gcChart"></canvas>
+    </div>
+  </div>
+  <div class="bottom">
+    <div class="panel">
+      <div class="panel-title">//ranked findings</div>
+      <div id="findings">
+        <div class="finding"><div class="finding-title">Waiting for data...</div><div class="finding-body">Connect to a PulseProbe collector to see ranked latency findings.</div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">//event log</div>
+      <div id="eventLog" style="font-family:var(--mono);font-size:11px;color:var(--muted);height:180px;overflow-y:auto;line-height:1.8;"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+// --- State ---
+const state = {
+  snapshots: [],
+  gcPauses: [],
+  lockEvents: [],
+  socket: null,
+  snapCount: 0
+};
+
+// --- Canvas charts ---
+function drawLatencyChart() {
+  const canvas = document.getElementById('latencyChart');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.offsetWidth * devicePixelRatio;
+  canvas.height = 140 * devicePixelRatio;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const W = canvas.offsetWidth, H = 140;
+  ctx.clearRect(0, 0, W, H);
+
+  const snaps = state.snapshots.slice(-60);
+  if (snaps.length < 2) {
+    ctx.fillStyle = '#333';
+    ctx.font = '12px monospace';
+    ctx.fillText('No histogram data yet', 20, H/2);
+    return;
+  }
+
+  const maxVal = Math.max(...snaps.map(s => s.p9999 || s.p999 || 1));
+  const series = [
+    { key: 'p50',   color: '#00e5a0', label: 'p50'   },
+    { key: 'p99',   color: '#f59e0b', label: 'p99'   },
+    { key: 'p999',  color: '#ef4444', label: 'p99.9' },
+  ];
+
+  series.forEach(({ key, color }) => {
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    snaps.forEach((s, i) => {
+      const x = (i / (snaps.length - 1)) * W;
+      const y = H - ((s[key] || 0) / maxVal) * (H - 16) - 4;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+
+  // Legend
+  series.forEach(({ color, label }, i) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(W - 80, 8 + i * 16, 10, 2);
+    ctx.fillStyle = '#6b6b6b';
+    ctx.font = '10px monospace';
+    ctx.fillText(label, W - 66, 14 + i * 16);
+  });
+
+  // Y axis label
+  ctx.fillStyle = '#444';
+  ctx.font = '10px monospace';
+  ctx.fillText(fmtNs(maxVal), 2, 12);
+}
+
+function drawGcChart() {
+  const canvas = document.getElementById('gcChart');
+  const ctx = canvas.getContext('2d');
+  canvas.width = canvas.offsetWidth * devicePixelRatio;
+  canvas.height = 140 * devicePixelRatio;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const W = canvas.offsetWidth, H = 140;
+  ctx.clearRect(0, 0, W, H);
+
+  const pauses = state.gcPauses.slice(-40);
+  if (pauses.length === 0) {
+    ctx.fillStyle = '#333';
+    ctx.font = '12px monospace';
+    ctx.fillText('No GC events yet', 20, H/2);
+    return;
+  }
+
+  const maxMs = Math.max(...pauses.map(p => p.durationNs / 1e6), 1);
+  const barW = Math.max(4, (W - 20) / pauses.length - 2);
+
+  pauses.forEach((p, i) => {
+    const ms = p.durationNs / 1e6;
+    const barH = Math.max(2, (ms / maxMs) * (H - 24));
+    const x = 10 + i * ((W - 20) / pauses.length);
+    const color = ms > 10 ? '#ef4444' : ms > 2 ? '#f59e0b' : '#00e5a0';
+    ctx.fillStyle = color;
+    ctx.fillRect(x, H - barH - 20, barW, barH);
+  });
+
+  ctx.fillStyle = '#444';
+  ctx.font = '10px monospace';
+  ctx.fillText('max: ' + maxMs.toFixed(1) + 'ms', 2, 12);
+}
+
+// --- Event handling ---
+function handleEvent(event) {
+  const ts = new Date(event.ts).toISOString().substr(11, 12);
+
+  if (event.type === 'HISTOGRAM') {
+    state.snapshots.push(event);
+    state.snapCount++;
+    document.getElementById('snapCount').textContent = state.snapCount + ' snapshots';
+    document.getElementById('p50').textContent = fmtNs(event.p50);
+    document.getElementById('p99').textContent = fmtNs(event.p99);
+    document.getElementById('p999').textContent = fmtNs(event.p99_9);
+    drawLatencyChart();
+    log(ts, 'HIST', `p50=${fmtNs(event.p50)} p99=${fmtNs(event.p99)} p99.9=${fmtNs(event.p99_9)}`);
+  }
+
+  if (event.type === 'GC_PAUSE') {
+    state.gcPauses.push(event);
+    const count = state.gcPauses.length;
+    const totalMs = state.gcPauses.reduce((s, p) => s + p.value / 1e6, 0);
+    document.getElementById('gcCount').textContent = count;
+    document.getElementById('gcMs').textContent = totalMs.toFixed(1);
+    drawGcChart();
+    const ms = (event.value / 1e6).toFixed(2);
+    log(ts, 'GC', `${event.detail} — ${ms}ms`, ms > 5 ? '#ef4444' : ms > 1 ? '#f59e0b' : '#00e5a0');
+    updateFindings();
+  }
+
+  if (event.type === 'LOCK_CONTENTION') {
+    state.lockEvents.push(event);
+    const us = (event.value / 1000).toFixed(1);
+    log(ts, 'LOCK', `${event.detail} blocked ${us}µs`, '#f59e0b');
+    updateFindings();
+  }
+
+  if (event.type === 'COUNTER' || event.type === 'GAUGE') {
+    if (event.name.includes('deadlocked') && event.value > 0) {
+      log(ts, 'DEAD', `DEADLOCK DETECTED — ${event.value} threads`, '#ef4444');
+    }
+  }
+}
+
+function updateFindings() {
+  const findings = [];
+
+  // GC findings
+  const badGc = state.gcPauses.filter(p => p.value > 5_000_000);
+  if (badGc.length > 0) {
+    const worst = Math.max(...badGc.map(p => p.value)) / 1e6;
+    findings.push({
+      severity: 'warn', tag: 'gc',
+      title: `${badGc.length} GC pause(s) >5ms`,
+      body: `Worst: ${worst.toFixed(1)}ms. Consider -XX:+UseZGC for sub-millisecond pauses. Check allocation rate and heap sizing.`
+    });
+  }
+
+  // Lock findings
+  const heavyLocks = state.lockEvents.filter(e => e.value > 100_000);
+  if (heavyLocks.length > 0) {
+    const worst = Math.max(...heavyLocks.map(e => e.value)) / 1000;
+    const topClass = heavyLocks.sort((a,b) => b.value - a.value)[0]?.detail || 'unknown';
+    findings.push({
+      severity: 'danger', tag: 'lk',
+      title: `Lock contention on ${topClass}`,
+      body: `${heavyLocks.length} events >100µs. Worst: ${worst.toFixed(0)}µs. Consider StampedLock or lock-free redesign.`
+    });
+  }
+
+  if (findings.length === 0 && state.snapshots.length > 0) {
+    findings.push({ severity: '', tag: 'fs', title: 'No issues detected', body: 'p99 latency looks clean. Keep monitoring for GC pressure and lock contention.' });
+  }
+
+  if (findings.length === 0) return;
+
+  document.getElementById('findings').innerHTML = findings.map(f => `
+    <div class="finding ${f.severity}">
+      <div class="finding-title">${f.title}<span class="badge ${f.tag}">${f.tag.toUpperCase()}</span></div>
+      <div class="finding-body">${f.body}</div>
+    </div>
+  `).join('');
+}
+
+function log(ts, type, msg, color = '#6b6b6b') {
+  const el = document.getElementById('eventLog');
+  const line = document.createElement('div');
+  line.style.color = color;
+  line.textContent = `${ts} [${type}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+  // Keep last 200 lines
+  while (el.children.length > 200) el.removeChild(el.firstChild);
+}
+
+// --- Demo mode: simulate events when no connection ---
+function startDemo() {
+  log('--:--:--', 'SYS', 'Demo mode — connect to real collector for live data', '#00e5a0');
+  let t = 0;
+  setInterval(() => {
+    t++;
+    const jitter = () => Math.random() * 0.3 + 0.85;
+    handleEvent({ ts: Date.now(), type: 'HISTOGRAM',
+      p50: Math.round(1200 * jitter()), p90: Math.round(3400 * jitter()),
+      p99: Math.round(8200 * jitter()), p99_9: Math.round(22000 * jitter()),
+      p99_99: Math.round(55000 * jitter()), max: Math.round(120000 * jitter()), count: 10000 + t * 100
+    });
+    if (t % 8 === 0) {
+      handleEvent({ ts: Date.now(), type: 'GC_PAUSE', value: Math.round((Math.random() * 12 + 0.5) * 1e6), detail: 'G1 Young Gen', durationNs: Math.round((Math.random() * 12 + 0.5) * 1e6) });
+    }
+    if (t % 15 === 0) {
+      handleEvent({ ts: Date.now(), type: 'LOCK_CONTENTION', value: Math.round(Math.random() * 500000 + 50000), detail: 'com.example.OrderBook', name: 'jdk.JavaMonitorEnter' });
+    }
+  }, 1000);
+}
+
+// --- WebSocket connection ---
+function connect() {
+  const host = document.getElementById('hostInput').value;
+  if (state.socket) state.socket.close();
+
+  try {
+    state.socket = new WebSocket(`ws://${host}/stream`);
+    state.socket.onopen = () => {
+      document.getElementById('statusText').textContent = 'Connected — ' + host;
+      document.getElementById('connStatus').textContent = '';
+    };
+    state.socket.onmessage = (e) => {
+      try { handleEvent(JSON.parse(e.data)); } catch {}
+    };
+    state.socket.onclose = () => {
+      document.getElementById('statusText').textContent = 'Disconnected';
+    };
+    state.socket.onerror = () => {
+      document.getElementById('connStatus').textContent = 'Connection failed';
+    };
+  } catch (e) {
+    document.getElementById('connStatus').textContent = 'Invalid host';
+  }
+}
+
+function fmtNs(ns) {
+  if (!ns) return '—';
+  if (ns < 1000) return ns + 'ns';
+  if (ns < 1_000_000) return (ns / 1000).toFixed(1) + 'µs';
+  return (ns / 1_000_000).toFixed(2) + 'ms';
+}
+
+// Start demo on load
+window.addEventListener('load', () => {
+  startDemo();
+  window.addEventListener('resize', () => { drawLatencyChart(); drawGcChart(); });
+});
+</script>
+</body>
+</html>

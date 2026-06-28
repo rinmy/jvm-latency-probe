@@ -1,0 +1,17 @@
+# Java
+target/
+*.class
+*.jar
+!agent/target/pulseprobe-agent.jar
+
+# Rust
+rust-core/target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+*.DS_Store
+
+# Logs
+*.log
